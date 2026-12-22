@@ -198,6 +198,16 @@ def best_cutoff_for_feature(df: pd.DataFrame, feature: str, target: str,
     y = df[target].to_numpy()
     return _best_numeric_cutoff(x, y, metric, min_leaf)
 
+def best_subset_for_feature(df: pd.DataFrame, feature: str, target: str,
+                            metric: Metric, min_leaf: int = 1) -> tuple[list | None, float]:
+    """Лучший subset категорий для ОДНОЙ выбранной переменной (авто-кнопка
+    в SplitDialog для категориальных фич). Тот же Breiman-ordering, что
+    в split_best. Возвращает (categories, gain) или (None, -inf), если
+    сплит невозможен (константная колонка, мало строк под min_leaf).
+    """
+    return _best_categorical_subset(df[feature], df[target].to_numpy(),
+                                    metric, min_leaf)
+
 
 # ---------------------------------------------------- categorical search
 

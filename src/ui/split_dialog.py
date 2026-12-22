@@ -14,7 +14,8 @@ from .feature_list import FeatureListPanel
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor
 from core.dtypes import TYPE_ICONS, TYPE_LABEL_COLOR, ColumnType
-from core.splitter import NAN_POLICIES, SplitCandidate, best_cutoff_for_feature, fmt_num
+from core.splitter import (NAN_POLICIES, SplitCandidate, best_cutoff_for_feature,
+                           best_subset_for_feature, fmt_num)
 
 
 class SplitDialog(QDialog):
@@ -73,10 +74,6 @@ class SplitDialog(QDialog):
         nl.addWidget(self.rb_cut)
         nl.addLayout(cut_row)
         nl.addWidget(self.rb_nan)
-        self.auto_lbl = QLabel("")          # подпись с результатом авто-подбора
-        self.auto_lbl.setWordWrap(True)
-        self.auto_lbl.setStyleSheet("color:#2a6a2a; font-style:italic;")
-        nl.addWidget(self.auto_lbl)
         right.addWidget(self.num_group)
         # categorical area
         self.cat_group = QGroupBox("Values going to the LEFT child "
@@ -94,9 +91,20 @@ class SplitDialog(QDialog):
             b = QPushButton(label)
             b.clicked.connect(lambda _, o=on: self._bulk_cats(o))
             cat_btns.addWidget(b)
+        self.btn_cat_auto = QPushButton("Auto")
+        self.btn_cat_auto.setToolTip(
+            "Automatically pick the subset of categories with the highest gain\n"
+            "for the selected feature (same ordering algorithm as split_best,\n"
+            "restricted to one variable; uses min leaf from tree settings).")
+        self.btn_cat_auto.clicked.connect(self._auto_subset)
+        cat_btns.addWidget(self.btn_cat_auto)
         cat_btns.addStretch()
         cl.addLayout(cat_btns)
-        root.addWidget(self.cat_group)
+        right.addWidget(self.cat_group)
+        self.auto_lbl = QLabel("")          # подпись авто-подбора (общая)
+        self.auto_lbl.setWordWrap(True)
+        self.auto_lbl.setStyleSheet("color:#2a6a2a; font-style:italic;")
+        right.addWidget(self.auto_lbl)
         # NaN policy
         self.nan_group = QGroupBox("NaN handling")
         gl = QVBoxLayout(self.nan_group)
@@ -153,14 +161,14 @@ class SplitDialog(QDialog):
                 "• Left/Right → they join one of the two value children. "
                 "• Ignore → they are dropped and will not appear in any child "
                 "(the subtree below loses those observations).")
+        self.auto_lbl.clear()
+        self.auto_lbl.setStyleSheet("color:#2a6a2a; font-style:italic;")
         is_num = self.types[feat] != ColumnType.CATEGORICAL
         self.num_group.setVisible(is_num)
         self.cat_group.setVisible(not is_num)
         # авто-подбор cut-off доступен только для числовой переменной
         self.btn_auto.setEnabled(is_num)
         if is_num:
-            self.auto_lbl.clear()
-            self.auto_lbl.setStyleSheet("color:#2a6a2a; font-style:italic;")
             xv = pd.to_numeric(x, errors="coerce")
             if xv.notna().any():
                 lo, hi = float(xv.min()), float(xv.max())
@@ -231,18 +239,15 @@ class SplitDialog(QDialog):
         # авто-подбор имеет смысл только для числового сплита по cut-off,
         # а не для "NaN vs filled values"
         self.rb_cut.setChecked(True)
-
         cut, gain = best_cutoff_for_feature(
             self.df, self._feature, self.target,
             self.metric, self.min_leaf)
-
         if cut is None:
             self.auto_lbl.setStyleSheet("color:#a03030; font-style:italic;")
             self.auto_lbl.setText(
                 "No valid cut-off: feature is constant or min leaf "
                 f"{self.min_leaf} cannot be satisfied.")
             return
-
         self.auto_lbl.setStyleSheet("color:#2a6a2a; font-style:italic;")
         # важно: для целых колонок спинбокс стоит в decimals=0 и округлил бы
         # середину интервала (например 2.5 -> 2/3) — ломая сплит.
@@ -251,4 +256,33 @@ class SplitDialog(QDialog):
         self.cutoff.setValue(cut)
         self.auto_lbl.setText(
             f"auto cut-off: {fmt_num(cut)}  (gain = {gain:.4f})")
+
+    def _auto_subset(self):
+        """Подставить лучший subset категорий по выбранной переменной."""
+        if not self._feature:
+            return
+        if not self.target:
+            self.auto_lbl.setStyleSheet("color:#a03030; font-style:italic;")
+            self.auto_lbl.setText("target column is not set — cannot compute gain.")
+            return
+        subset, gain_v = best_subset_for_feature(
+            self.df, self._feature, self.target,
+            self.metric, self.min_leaf)
+        if subset is None:
+            self.auto_lbl.setStyleSheet("color:#a03030; font-style:italic;")
+            self.auto_lbl.setText(
+                "No valid split: feature is constant, or min leaf "
+                f"{self.min_leaf} cannot be satisfied.")
+            return
+        wanted = set(map(str, subset))
+        # отмечаем ВСЕ элементы списка, включая скрытые поиском
+        for i in range(self.cat_list.count()):
+            item = self.cat_list.item(i)
+            item.setCheckState(Qt.CheckState.Checked
+                               if item.text() in wanted
+                               else Qt.CheckState.Unchecked)
+        self.auto_lbl.setStyleSheet("color:#2a6a2a; font-style:italic;")
+        self.auto_lbl.setText(
+            f"auto subset: {{{', '.join(subset)}}}  (gain = {gain_v:.4f})")
+
 
