@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from PyQt6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox,
+from PyQt6.QtWidgets import (QDialog, QDialogButtonBox,
                              QDoubleSpinBox, QFormLayout, QGroupBox,
-                             QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-                             QRadioButton, QVBoxLayout, QWidget)
+                             QHBoxLayout, QLabel, QLineEdit, QListWidget,
+                             QListWidgetItem, QPushButton, QRadioButton,
+                             QVBoxLayout, QWidget)
+from .feature_list import FeatureListPanel
+
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor
 from core.dtypes import TYPE_ICONS, TYPE_LABEL_COLOR, ColumnType
@@ -22,21 +25,29 @@ class SplitDialog(QDialog):
         self.setWindowTitle("Manual split")
         self.df, self.types, self.metric = df, types, metric
         self.features = [f for f in features if f not in blocked]
-        self.resize(480, 560)
-
+        self.resize(880, 620)
+        self._feature: str | None = self.features[0] if self.features else None
         root = QVBoxLayout(self)
+        body = QHBoxLayout()
+        # левая колонка: поиск / фильтр / сортировка фич
+        self.feat_panel = FeatureListPanel(self.features, self.types)
+        self.feat_panel.feature_picked.connect(self._on_feature_name)
+        self.feat_panel.setMinimumWidth(300)
+        body.addWidget(self.feat_panel, 1)
+        # правая колонка: форма + группы
+        right = QVBoxLayout()
         form = QFormLayout()
-        self.feature_combo = QComboBox()
-        for f in self.features:
-            self.feature_combo.addItem(f"{TYPE_ICONS[types[f]]} {f}", f)
-            idx = self.feature_combo.count() - 1
-            self.feature_combo.setItemData(
-                idx, QColor(TYPE_LABEL_COLOR), Qt.ItemDataRole.ForegroundRole)
-        form.addRow("Feature:", self.feature_combo)
+        self.feature_lbl = QLabel()
+        if self._feature:
+            self.feature_lbl.setText(
+                f"<span style='color:{TYPE_LABEL_COLOR}'>"
+                f"{TYPE_ICONS[self.types[self._feature]]}</span> {self._feature}")
+        form.addRow("Feature:", self.feature_lbl)
         self.nan_label = QLabel()
         form.addRow(self.nan_label)
-        root.addLayout(form)
-
+        right.addLayout(form)
+        body.addLayout(right, 2)
+        root.addLayout(body)
         # numeric area
         self.num_group = QGroupBox("Numeric split")
         nl = QVBoxLayout(self.num_group)
@@ -49,15 +60,27 @@ class SplitDialog(QDialog):
         nl.addWidget(self.rb_cut)
         nl.addWidget(self.cutoff)
         nl.addWidget(self.rb_nan)
-        root.addWidget(self.num_group)
-
+        right.addWidget(self.num_group)
         # categorical area
         self.cat_group = QGroupBox("Values going to the LEFT child "
                                    "(all others go right)")
         cl = QVBoxLayout(self.cat_group)
+        self.cat_search = QLineEdit()
+        self.cat_search.setPlaceholderText("Filter values…")
+        self.cat_search.setClearButtonEnabled(True)
+        self.cat_search.textChanged.connect(self._filter_cats)
+        cl.addWidget(self.cat_search)
         self.cat_list = QListWidget()
         cl.addWidget(self.cat_list)
+        cat_btns = QHBoxLayout()
+        for label, on in (("All", True), ("None", False)):
+            b = QPushButton(label)
+            b.clicked.connect(lambda _, o=on: self._bulk_cats(o))
+            cat_btns.addWidget(b)
+        cat_btns.addStretch()
+        cl.addLayout(cat_btns)
         root.addWidget(self.cat_group)
+
 
         # NaN policy
         self.nan_group = QGroupBox("NaN handling")
@@ -75,13 +98,13 @@ class SplitDialog(QDialog):
             self.nan_radios[key] = rb
             gl.addWidget(rb)
         self.nan_radios["separate"].setChecked(True)
-        root.addWidget(self.nan_group)
+        right.addWidget(self.nan_group)
         self.nan_hint = QLabel()
         self.nan_hint.setWordWrap(True)
         self.nan_hint.setStyleSheet(
             "color:#555; font-style:italic; background:#f5f7fa;"
             "padding:4px; border-radius:4px;")
-        root.addWidget(self.nan_hint)
+        right.addWidget(self.nan_hint)
 
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
                               | QDialogButtonBox.StandardButton.Cancel)
@@ -89,14 +112,15 @@ class SplitDialog(QDialog):
         bb.rejected.connect(self.reject)
         root.addWidget(bb)
 
-        self.feature_combo.currentIndexChanged.connect(self._on_feature)
-        if self.features:
-            self._on_feature(0)
+        if self._feature:
+            self._on_feature_name(self._feature)
 
-    def _on_feature(self, _i):
-        feat = self.feature_combo.currentData()
-        if feat is None:
-            return
+
+    def _on_feature_name(self, feat: str):
+        self._feature = feat
+        self.feature_lbl.setText(
+            f"<span style='color:{TYPE_LABEL_COLOR}'>"
+            f"{TYPE_ICONS[self.types[feat]]}</span> {feat}")
         x = self.df[feat]
         n_nan = int(x.isna().sum())
         pct = 100.0 * n_nan / max(len(x), 1)
@@ -122,6 +146,11 @@ class SplitDialog(QDialog):
         if is_num:
             xv = pd.to_numeric(x, errors="coerce")
             if xv.notna().any():
+                lo, hi = float(xv.min()), float(xv.max())
+                self.cutoff.setRange(lo - (hi - lo) * 0.1 - 1,
+                                     hi + (hi - lo) * 0.1 + 1)
+                is_int = bool((xv % 1 == 0).all())
+                self.cutoff.setDecimals(0 if is_int else 6)
                 self.cutoff.setValue(float(xv.median()))
         else:
             self.cat_list.clear()
@@ -138,7 +167,7 @@ class SplitDialog(QDialog):
         return "ignore"
 
     def build_candidate(self) -> SplitCandidate | None:
-        feat = self.feature_combo.currentData()
+        feat = self._feature
         if feat is None:
             return None
         route = self.nan_route()
@@ -161,3 +190,16 @@ class SplitDialog(QDialog):
         return SplitCandidate(feat, "categorical_subset", categories=cats,
                               nan_route=route, nan_rows=n_nan,
                               metric=self.metric)
+
+    def _filter_cats(self, text: str):
+        t = text.strip().lower()
+        for i in range(self.cat_list.count()):
+            self.cat_list.item(i).setHidden(
+                t not in self.cat_list.item(i).text().lower())
+
+    def _bulk_cats(self, on: bool):
+        for i in range(self.cat_list.count()):
+            if not self.cat_list.item(i).isHidden():
+                self.cat_list.item(i).setCheckState(
+                    Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
+

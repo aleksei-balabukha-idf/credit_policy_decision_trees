@@ -1,4 +1,4 @@
-# PROJECT BUNDLE: decision_tree_app_5
+# PROJECT BUNDLE: decision_tree_app_6
 
 # Generated for AI context.
 
@@ -63,7 +63,7 @@ def _looks_like_date(s: pd.Series) -> bool:
         if parsed.notna().mean() >= 0.9:
             return True
     try:
-        parsed = pd.to_datetime(sample, errors="coerce", dayfirst=True)
+        parsed = pd.to_datetime(sample, errors="coerce", dayfirst=True, format="mixed")
         return bool(parsed.notna().mean() >= 0.9)
     except (ValueError, TypeError):
         return False
@@ -205,7 +205,7 @@ def validate_metric_vs_target(metric_name: str, y: pd.Series) -> tuple[bool, str
         )
     # If target cariable is numeric, but Metric is Gini or Entropy (classification) (can be missleading)
     if is_target_numeric and metric in CLASSIFICATION_METRICS:
-        # Additionally: если в числовой цели мало уникальных значений, это может быть категория
+        # Additionally: if  если в числовой цели мало уникальных значений, это может быть категория
         if y.nunique(dropna=True) <= 10:
             return False, (
                 f"Предупреждение: Целевая переменная числовая, но имеет мало уникальных значений ({y.nunique()}). "
@@ -327,6 +327,18 @@ log = logging.getLogger("dtree.split")
 NAN_POLICIES = ("left", "right", "separate", "ignore")
 
 
+def fmt_num(v) -> str:
+    """Полная запись числа без экспоненты: 20250101.0 -> '20250101',
+    0.5 -> '0.5'. Никаких 'e+07' в интерфейсе."""
+    if v is None:
+        return "?"
+    f = float(v)
+    if f.is_integer() and abs(f) < 1e15:
+        return str(int(f))
+    return f"{f:.6f}".rstrip("0").rstrip(".")
+
+
+
 class CancelledError(Exception):
     """Raised inside split_best when the user presses Cancel."""
 
@@ -346,9 +358,9 @@ class SplitCandidate:
         """Human-readable rule leading to a child ('left'/'right'/'separate')."""
         if self.kind == "numeric_cutoff":
             if side == "left":
-                return f"{self.feature} <= {self.cutoff:g}"
+                return f"{self.feature} <= {fmt_num(self.cutoff)}"
             if side == "right":
-                return f"{self.feature} > {self.cutoff:g}"
+                return f"{self.feature} > {fmt_num(self.cutoff)}"
             return f"{self.feature} is NaN"
         if self.kind == "nan_split":
             if side == "left":
@@ -405,11 +417,13 @@ def split_masks(x: pd.Series, cand: SplitCandidate) -> dict[str, np.ndarray]:
             "nan": nan if cand.nan_route == "separate" else np.zeros(len(x), bool)}
 
 
-def apply_split(df: pd.DataFrame, cand: SplitCandidate) -> dict:
+def apply_split(df: pd.DataFrame, cand: SplitCandidate,
+                log_call: bool = True) -> dict:
     masks = split_masks(df[cand.feature], cand)
-    log.info("split applied: %s | left=%d right=%d nan=%d",
-             cand.condition("left"), masks["left"].sum(),
-             masks["right"].sum(), masks["nan"].sum())
+    if log_call:
+        log.info("split applied: %s | left=%d right=%d nan=%d",
+                 cand.condition("left"), masks["left"].sum(),
+                 masks["right"].sum(), masks["nan"].sum())
     return {"left": df[masks["left"]], "right": df[masks["right"]],
             "separate": df[masks["nan"]] if masks["nan"].any() else None,
             "nan_rows": int(df[cand.feature].isna().sum())}
@@ -724,7 +738,7 @@ class DecisionTreeModel:
                 f"Max depth {self.max_depth} reached — node {node.id} cannot be split.")
 
         masks_df = self.get_data(node.id)
-        res = apply_split(masks_df, cand)
+        res = apply_split(masks_df, cand, log_call=False)
 
         warnings: list[str] = []
         is_nan_split = (cand.kind == "nan_split")
@@ -1236,8 +1250,13 @@ from __future__ import annotations
 from PyQt6.QtCore import QAbstractTableModel, QModelIndex, Qt
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox,
-                             QHBoxLayout, QHeaderView, QLabel, QMessageBox,
-                             QTableView, QVBoxLayout)
+                             QHBoxLayout, QHeaderView, QLabel,
+                             QMessageBox, QPushButton, QTableView,
+                             QVBoxLayout)
+
+from .feature_list import FeatureListPanel
+
+
 
 from core.csv_loader import CSVLoadError, CSVOptions, load_preview, sniff_options
 from core.dtypes import (TYPE_ICONS, TYPE_LABEL_COLOR, ColumnType,
@@ -1335,9 +1354,11 @@ class SniffPreviewDialog(QDialog):
 
         # --- per-column type overrides
         root.addWidget(QLabel("Column types (changeable):"))
-        self.type_combos: dict[str, QComboBox] = {}
-        self.types_box = QVBoxLayout()
-        root.addLayout(self.types_box)
+        self.feat_list = FeatureListPanel([], {}, checkable=True,
+                                          editable_types=True)
+        self.feat_list.setMinimumHeight(240)
+        root.addWidget(self.feat_list, 1)   # stretch=1: панель живёт в границах диалога
+
 
         # --- buttons
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
@@ -1355,43 +1376,316 @@ class SniffPreviewDialog(QDialog):
                           decimal=self.dec.currentText())
 
     def _reload(self):
-        for w in list(self.type_combos.values()):
-            w.setParent(None)
-        self.type_combos.clear()
-        while self.types_box.count():
-            item = self.types_box.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
-            elif item.layout():
-                while item.layout().count():
-                    sub = item.layout().takeAt(0)
-                    if sub.widget():
-                        sub.widget().deleteLater()
         try:
             df, types = load_preview(self.path, self.current_options(), n_rows=20)
         except CSVLoadError as exc:
             QMessageBox.critical(self, "Preview failed", str(exc))
             return
         self.table.setModel(PreviewModel(df, types))
-        row_layout = None
-        for i, col in enumerate(df.columns):
-            if i % 4 == 0:
-                row_layout = QHBoxLayout()
-                self.types_box.addLayout(row_layout)
-            combo = QComboBox()
-            combo.addItems([t.value for t in ColumnType])
-            combo.setCurrentText(types[col].value)
-            self.type_combos[col] = combo
-            lbl = QLabel(
-                f"<span style='color:{TYPE_LABEL_COLOR}'>"
-                f"{TYPE_ICONS[types[col]]}</span> {col}:")
-            lbl.setTextFormat(Qt.TextFormat.RichText)
-            row_layout.addWidget(lbl)
-            row_layout.addWidget(combo)
+        self.feat_list.set_data(list(df.columns), types)
+
 
     def type_overrides(self) -> dict[str, ColumnType]:
-        return {c: ColumnType(cb.currentText())
-                for c, cb in self.type_combos.items()}
+        return self.feat_list.types_dict()
+
+
+
+
+##################################################
+
+# FILE: src\ui\feature_list.py | SECTION: UI
+
+##################################################
+
+
+# src/ui/feature_list.py
+"""Searchable, sortable, filterable column list.
+
+Used by: SniffPreviewDialog (type overrides), TreeSetupDialog (feature
+selection), NodeWidget lock panel (blocked features), SplitDialog
+(feature choice). One widget — one UX everywhere.
+"""
+from __future__ import annotations
+
+from PyQt6.QtCore import (QAbstractTableModel, QModelIndex,
+                          QSortFilterProxyModel, Qt, pyqtSignal)
+from PyQt6.QtGui import QColor
+from PyQt6.QtWidgets import (QComboBox, QHBoxLayout, QHeaderView, QLabel,
+                             QLineEdit, QPushButton, QStyledItemDelegate,
+                             QTableView, QVBoxLayout, QWidget)
+
+from core.dtypes import TYPE_ICONS, TYPE_LABEL_COLOR, ColumnType
+
+_TYPE_ORDER = {ColumnType.NUMERIC: 0, ColumnType.DATE: 1, ColumnType.CATEGORICAL: 2}
+_TYPE_LABELS = ["All types", "Numeric", "Date", "Categorical"]
+_TYPE_BY_LABEL = {"Numeric": ColumnType.NUMERIC, "Date": ColumnType.DATE,
+                  "Categorical": ColumnType.CATEGORICAL}
+
+
+class FeatureModel(QAbstractTableModel):
+    COL_STATE, COL_NAME, COL_TYPE = 0, 1, 2
+    NAME_ROLE = Qt.ItemDataRole.UserRole + 1        # name, any column
+    TYPE_ORDER_ROLE = Qt.ItemDataRole.UserRole + 2  # int for sorting
+    TYPE_VALUE_ROLE = Qt.ItemDataRole.UserRole + 3  # current type value
+
+    toggled = pyqtSignal(str, bool)        # name, checked
+    type_changed = pyqtSignal(str, ColumnType)
+    checked_changed = pyqtSignal()
+
+    def __init__(self, features, types, checkable=False, checked=None,
+                 editable_types=False, parent=None):
+        super().__init__(parent)
+        self.features = list(features)
+        self.types = dict(types)
+        self.checkable = checkable
+        self.editable_types = editable_types
+        self._checked = set(checked or ())
+
+    # ------------------------------------------------- внешние методы
+    def set_data(self, features, types):
+        """Полная замена данных (SniffPreview refresh) с сохранением чеков."""
+        keep = self._checked & set(features)
+        self.beginResetModel()
+        self.features = list(features)
+        self.types = dict(types)
+        self._checked = keep
+        self.endResetModel()
+        self.checked_changed.emit()
+
+    def checked_features(self):
+        return [f for f in self.features if f in self._checked]
+
+    def is_checked(self, name):
+        return name in self._checked
+
+    def set_checked(self, name, on):
+        if on:
+            self._checked.add(name)
+        else:
+            self._checked.discard(name)
+        idx = self.index(self.features.index(name), self.COL_STATE)
+        self.dataChanged.emit(idx, idx)
+        self.toggled.emit(name, on)
+        self.checked_changed.emit()
+
+    def feature_at(self, row):
+        return self.features[row]
+
+    # ------------------------------------------------- plumbing Qt
+    def rowCount(self, parent=QModelIndex()):
+        return len(self.features)
+
+    def columnCount(self, parent=QModelIndex()):
+        return 3
+
+    def flags(self, index):
+        f = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+        if not index.isValid():
+            return f
+        if index.column() == self.COL_STATE and self.checkable:
+            f |= Qt.ItemFlag.ItemIsUserCheckable
+        if index.column() == self.COL_TYPE and self.editable_types:
+            f |= Qt.ItemFlag.ItemIsEditable
+        return f
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if not index.isValid():
+            return None
+        r, c = index.row(), index.column()
+        name = self.features[r]
+        if role == Qt.ItemDataRole.DisplayRole:
+            if c == self.COL_NAME:
+                return name
+            if c == self.COL_TYPE:
+                return TYPE_ICONS.get(self.types.get(name), "?")
+            return None
+        if c == self.COL_STATE and self.checkable \
+                and role == Qt.ItemDataRole.CheckStateRole:
+            return (Qt.CheckState.Checked if name in self._checked
+                    else Qt.CheckState.Unchecked)
+        if role == self.NAME_ROLE:
+            return name
+        if role == self.TYPE_ORDER_ROLE:
+            return _TYPE_ORDER.get(self.types.get(name), 9)
+        if role == self.TYPE_VALUE_ROLE and c == self.COL_TYPE:
+            return self.types.get(name)
+        if role == Qt.ItemDataRole.ForegroundRole and c == self.COL_TYPE:
+            return QColor(TYPE_LABEL_COLOR)
+        return None
+
+    def setData(self, index, value, role=Qt.ItemDataRole.EditRole):
+        if not index.isValid():
+            return False
+        name = self.features[index.row()]
+        if index.column() == self.COL_STATE and role == Qt.ItemDataRole.CheckStateRole:
+            self.set_checked(name, Qt.CheckState(value) == Qt.CheckState.Checked)
+            return True
+        if index.column() == self.COL_TYPE and role == Qt.ItemDataRole.EditRole:
+            self.types[name] = ColumnType(value)
+            self.type_changed.emit(name, self.types[name])
+            self.dataChanged.emit(index, index)
+            return True
+        return False
+
+    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
+        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
+            return ("", "Feature", "Type")[section]
+        return None
+
+
+class FeatureProxy(QSortFilterProxyModel):
+    """Поиск по подстроке + фильтры по типу и по состоянию чекбокса."""
+
+    def __init__(self):
+        super().__init__()
+        self.text = ""
+        self.type_filter: ColumnType | None = None
+        self.state_filter: bool | None = None
+
+    def filterAcceptsRow(self, row, parent):
+        m: FeatureModel = self.sourceModel()
+        name = m.feature_at(row)
+        if self.text.lower() not in name.lower():
+            return False
+        if self.type_filter is not None and m.types.get(name) != self.type_filter:
+            return False
+        if self.state_filter is not None and m.is_checked(name) != self.state_filter:
+            return False
+        return True
+
+    def lessThan(self, l, r):
+        m: FeatureModel = self.sourceModel()
+        if l.column() == FeatureModel.COL_TYPE and r.column() == FeatureModel.COL_TYPE:
+            # по типу, внутри типа — по имени
+            lo, ro = m.data(l, m.TYPE_ORDER_ROLE), m.data(r, m.TYPE_ORDER_ROLE)
+            if lo != ro:
+                return lo < ro
+        ln = str(m.data(l, m.NAME_ROLE)).lower()
+        rn = str(m.data(r, m.NAME_ROLE)).lower()
+        return ln < rn
+
+
+class TypeComboDelegate(QStyledItemDelegate):
+    """Редактор типа (combo) для колонки Type, когда editable_types=True."""
+
+    def createEditor(self, parent, option, index):
+        combo = QComboBox(parent)
+        combo.addItems([t.value for t in ColumnType])
+        return combo
+
+    def setEditorData(self, editor, index):
+        editor.setCurrentText(index.data(FeatureModel.TYPE_VALUE_ROLE) or "")
+
+    def setModelData(self, editor, model, index):
+        model.setData(index, editor.currentText(), Qt.ItemDataRole.EditRole)
+
+
+class FeatureListPanel(QWidget):
+    """Поиск + фильтр по типу (+ фильтр по чекбоксу) + сортируемая таблица."""
+    feature_picked = pyqtSignal(str)   # режим одиночного выбора (SplitDialog)
+    selection_changed = pyqtSignal()
+
+    def __init__(self, features, types, checkable=False, checked=None,
+                 editable_types=False, parent=None):
+        super().__init__(parent)
+        self.model = FeatureModel(features, types, checkable, checked, editable_types)
+        self.proxy = FeatureProxy()
+        self.proxy.setSourceModel(self.model)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+
+        top = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search…")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self._apply)
+        self.type_combo = QComboBox()
+        self.type_combo.addItems(_TYPE_LABELS)
+        self.type_combo.currentIndexChanged.connect(self._apply)
+        top.addWidget(self.search, 1)
+        top.addWidget(self.type_combo)
+        self.state_combo = None
+        if checkable:
+            self.state_combo = QComboBox()
+            self.state_combo.addItems(["All", "Checked only", "Unchecked only"])
+            self.state_combo.currentIndexChanged.connect(self._apply)
+            top.addWidget(self.state_combo)
+        lay.addLayout(top)
+
+        self.view = QTableView()
+        self.view.setModel(self.proxy)
+        self.view.verticalHeader().setVisible(False)
+        self.view.verticalHeader().setDefaultSectionSize(24)
+        self.view.setColumnWidth(FeatureModel.COL_STATE, 26)
+        self.view.setColumnWidth(FeatureModel.COL_TYPE, 110)
+        self.view.horizontalHeader().setSectionResizeMode(
+            FeatureModel.COL_NAME, QHeaderView.ResizeMode.Stretch)
+        self.view.setSortingEnabled(True)
+        self.view.sortByColumn(FeatureModel.COL_NAME, Qt.SortOrder.AscendingOrder)
+        self.view.setEditTriggers(QTableView.EditTrigger.NoEditTriggers)
+        if editable_types:
+            self.view.setItemDelegateForColumn(FeatureModel.COL_TYPE, TypeComboDelegate(self.view))
+            self.view.setEditTriggers(QTableView.EditTrigger.DoubleClicked)
+        if not checkable:
+            self.view.clicked.connect(self._emit_picked)
+        lay.addWidget(self.view, 1)
+
+        if checkable:
+            bulk = QHBoxLayout()
+            bulk.addWidget(QLabel("With shown:"))
+            for label, mode in (("All", "all"), ("None", "none"), ("Invert", "invert")):
+                btn = QPushButton(label)
+                btn.setFixedWidth(60)
+                btn.clicked.connect(lambda _, m=mode: self._bulk(m))
+                bulk.addWidget(btn)
+            bulk.addStretch()
+            lay.addLayout(bulk)
+
+        self.counter = QLabel()
+        lay.addWidget(self.counter)
+        self.model.checked_changed.connect(self._update_counter)
+        self.proxy.layoutChanged.connect(self._update_counter)
+        self._update_counter()
+
+    # -------------------------------------------------------- методы
+    def set_data(self, features, types):
+        self.model.set_data(features, types)
+
+    def types_dict(self):
+        return dict(self.model.types)
+
+    def checked_features(self):
+        return self.model.checked_features()
+
+    def _apply(self):
+        self.proxy.text = self.search.text()
+        self.proxy.type_filter = _TYPE_BY_LABEL.get(self.type_combo.currentText())
+        if self.state_combo is not None:
+            i = self.state_combo.currentIndex()
+            self.proxy.state_filter = None if i == 0 else (i == 1)
+        self.proxy.invalidateFilter()
+
+    def _emit_picked(self, index):
+        if not index.isValid():
+            return
+        name = self.proxy.index(index.row(), FeatureModel.COL_NAME).data(
+            self.model.NAME_ROLE)
+        if name:
+            self.feature_picked.emit(name)
+
+    def _bulk(self, mode):
+        for r in range(self.proxy.rowCount()):
+            name = self.proxy.index(r, FeatureModel.COL_NAME).data(self.model.NAME_ROLE)
+            cur = self.model.is_checked(name)
+            new = {"all": True, "none": False, "invert": not cur}[mode]
+            if new != cur:
+                self.model.set_checked(name, new)
+
+    def _update_counter(self):
+        self.counter.setText(f"shown: {self.proxy.rowCount()} / {len(self.model.features)}")
+        self.selection_changed.emit()
 
 
 
@@ -1419,8 +1713,12 @@ class QtLogHandler(logging.Handler, QObject):
         logging.Handler.__init__(self)
         QObject.__init__(self)
 
-    def emit(self, record: logging.LogRecord):
-        self.record_ready.emit(self.format(record))
+    def emit(self, record):
+        msg = self.format(record)
+        try:
+            self.record_ready.emit(msg)
+        except RuntimeError:
+            pass
 
 
 class LogPanel(QPlainTextEdit):
@@ -1431,11 +1729,19 @@ class LogPanel(QPlainTextEdit):
         self.setReadOnly(True)
         self.setMaximumBlockCount(5000)
         self.lines: list[str] = []
-        handler = QtLogHandler()
-        handler.setLevel(logging.INFO)
-        handler.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%H:%M:%S"))
-        handler.record_ready.connect(self._append)
-        logging.getLogger("dtree").addHandler(handler)
+        self._handler = QtLogHandler()
+        self._handler.setLevel(logging.INFO)
+        self._handler.setFormatter(
+            logging.Formatter("%(asctime)s %(message)s", "%H:%M:%S"))
+        self._handler.record_ready.connect(self._append)
+        logging.getLogger("dtree").addHandler(self._handler)
+
+    def detach(self):
+        """Отцепить хендлер от логгера до закрытия приложения, чтобы
+        logging.shutdown не трогал уже удалённый Qt-объект."""
+        logging.getLogger("dtree").removeHandler(self._handler)
+        self._handler.close()
+
 
     def _append(self, text: str):
         self.lines.append(text)
@@ -1458,11 +1764,16 @@ import logging
 import copy
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QDockWidget,
-                             QFileDialog, QFormLayout, QHBoxLayout, QLabel,
+from PyQt6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox,
+                             QDockWidget, QDoubleSpinBox, QFileDialog,
+                             QFormLayout, QGroupBox, QHBoxLayout, QLabel,
+                             QLineEdit, QListWidget, QListWidgetItem,
                              QMainWindow, QMessageBox, QProgressDialog,
-                             QSpinBox, QTableWidget, QTableWidgetItem,
-                             QToolBar, QVBoxLayout, QWidget)
+                             QPushButton, QRadioButton, QSpinBox, QToolBar,
+                             QVBoxLayout, QWidget)
+from .feature_list import FeatureListPanel
+
+
 from PyQt6.QtGui import QAction
 
 from core.csv_loader import CSVLoadError, CSVOptions, load_csv
@@ -1487,50 +1798,36 @@ class TreeSetupDialog(QDialog):
     def __init__(self, df, types, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Tree settings")
-        self.resize(700, 520)
         self.df, self.types = df, dict(types)
         cols = list(df.columns)
-
+        self.resize(700, 640)
         root = QVBoxLayout(self)
         form = QFormLayout()
-        self.target = QComboBox(); self.target.addItems(cols)
+        self.target = QComboBox()
+        self.target.addItems(cols)
+        self.target.setEditable(True)                      # поиск по 50+ колонкам
+        self.target.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        form.addRow("Target:", self.target)
         self.metric = QComboBox()
-        self.metric.addItem("Gini (classification)", Metric.GINI)
-        self.metric.addItem("Entropy (classification)", Metric.ENTROPY)
-        self.metric.addItem("Variance / MSE (regression)", Metric.MSE)
-        self.metric.setCurrentIndex(0)  # Gini — по умолчанию (classification-first)
-        self.min_leaf = QSpinBox(); self.min_leaf.setRange(1, 10**9)
-        self.min_leaf.setValue(max(1, len(df) // 100))
-        self.max_depth = QSpinBox(); self.max_depth.setRange(1, 100)
+        for m in Metric:
+            self.metric.addItem(m.value, m)
+        form.addRow("Metric:", self.metric)
+        self.min_leaf = QSpinBox()
+        self.min_leaf.setRange(1, 10_000)
+        self.min_leaf.setValue(20)
+        form.addRow("Min leaf:", self.min_leaf)
+        self.max_depth = QSpinBox()
+        self.max_depth.setRange(1, 20)
         self.max_depth.setValue(6)
-        form.addRow("Target variable:", self.target)
-        form.addRow("Split metric:", self.metric)
-        form.addRow("Min leaf size:", self.min_leaf)
         form.addRow("Max depth:", self.max_depth)
         root.addLayout(form)
+        root.addWidget(QLabel("Features used for splits:"))
+        self.feat_list = FeatureListPanel(cols, self.types,
+                                          checkable=True, checked=cols,
+                                          editable_types=True)
 
-        root.addWidget(QLabel("Features used for splits "
-                              "( (Numeric) numeric, (Categorical) categorical, (Date) date-as-int):"))
-        self.table = QTableWidget(len(cols), 3)
-        self.table.setHorizontalHeaderLabels(["Use", "Feature", "Type"])
-        self._type_combos = {}
-        for i, c in enumerate(cols):
-            chk = QTableWidgetItem()
-            chk.setCheckState(Qt.CheckState.Checked)
-            self.table.setItem(i, 0, chk)
-            name_lbl = QLabel(
-                f"<span style='color:{TYPE_LABEL_COLOR}'>"
-                f"{TYPE_ICONS[self.types[c]]}</span> {c}")
-            name_lbl.setTextFormat(Qt.TextFormat.RichText)
-            name_lbl.setContentsMargins(4, 0, 4, 0)
-            self.table.setCellWidget(i, 1, name_lbl)
-            combo = QComboBox(); combo.addItems([t.value for t in ColumnType])
-            combo.setCurrentText(self.types[c].value)
-            combo.currentTextChanged.connect(
-                lambda txt, row=i, col=c: self._on_type(row, col, txt))
-            self.table.setCellWidget(i, 2, combo)
-            self._type_combos[c] = combo
-        root.addWidget(self.table)
+        self.feat_list.model.type_changed.connect(self._on_type_changed)
+        root.addWidget(self.feat_list, 1)
 
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
                               | QDialogButtonBox.StandardButton.Cancel)
@@ -1571,28 +1868,20 @@ class TreeSetupDialog(QDialog):
                 "   • select a classification metric (Gini or Entropy)."
             )
             return  # диалог остаётся открытым
-
         super().accept()
 
-    def _on_type(self, row, col, txt):
-        self.types[col] = ColumnType(txt)
-        lbl = self.table.cellWidget(row, 1)
-        if lbl:
-            lbl.setText(
-                f"<span style='color:{TYPE_LABEL_COLOR}'>"
-                f"{TYPE_ICONS[self.types[col]]}</span> {col}")
+    def _on_type_changed(self, col: str, t: ColumnType):
+        self.types[col] = t
+
 
     def values(self):
-        checked = []
-        for i in range(self.table.rowCount()):
-            if self.table.item(i, 0).checkState() == Qt.CheckState.Checked:
-                checked.append(self.df.columns[i])
         target = self.target.currentText()
-        features = [c for c in checked if c != target]
+        features = [c for c in self.feat_list.checked_features() if c != target]
         return {"target": target, "features": features, "types": self.types,
                 "metric": self.metric.currentData(),
                 "min_leaf": self.min_leaf.value(),
                 "max_depth": self.max_depth.value()}
+
 
 
 class MainWindow(QMainWindow):
@@ -1706,6 +1995,10 @@ class MainWindow(QMainWindow):
             self.canvas.export_png(path)
             log.info("tree exported to %s", path)
 
+    def closeEvent(self, event):
+        self.log_panel.detach()
+        super().closeEvent(event)    
+
     # ---------------------------------------------------------- splitting
 
     def on_split_best(self, node_id: int):
@@ -1805,7 +2098,6 @@ class MainWindow(QMainWindow):
         node = self.model.get_node(node_id)
         if node.split is None or node.split.nan_route == new_route:
             return
-
         # есть ли под узлом вложенные split'?
         has_deep = any(c.children for c in node.children.values())
         if has_deep:
@@ -1820,17 +2112,14 @@ class MainWindow(QMainWindow):
                 QMessageBox.StandardButton.No)
             if ans != QMessageBox.StandardButton.Yes:
                 return
-
         new_cand = copy.deepcopy(node.split)
         new_cand.nan_route = new_route
-
         try:
             self.model.check_can_split(node, new_cand)
         except SplitNotAllowed as exc:
             QMessageBox.information(self, "Cannot change NaN handling",
                                     str(exc))
             return
-
         self.model.undo_split(node_id)
         self.model.split_node(node_id, new_cand)   # уже проверено, не упадёт
         if self.model.last_split_warnings:
@@ -1838,6 +2127,23 @@ class MainWindow(QMainWindow):
                 self, "NaN leaf smaller than min leaf",
                 "\n\n".join(self.model.last_split_warnings))
         self.canvas.rebuild(self.model)
+
+    def on_lock_clicked(self, node_id: int):
+        from .node_widget import LockFeaturesPanel
+        w = self.canvas.widget_for(node_id)
+        panel = LockFeaturesPanel(self.model.get_node(node_id),
+                                  self.model.features, self.model.types, self)
+        # позиционируем справа от карточки узла
+        if w is not None:
+            top_right = w.mapToGlobal(w.rect().topRight())
+            screen = self.screen().availableGeometry()
+            x = min(top_right.x() + 8, screen.right() - panel.width() - 8)
+            y = max(top_right.y() - 8, screen.top() + 8)
+            panel.move(x, y)
+        panel.exec()
+        w.refresh_blocked() if w is not None else None
+
+
 
     def _iter_subtree(self, node):
         yield node
@@ -1857,8 +2163,10 @@ def wire_signals(window: MainWindow):
     window.canvas.split_best_clicked.connect(window.on_split_best, Q)
     window.canvas.split_clicked.connect(window.on_split_manual, Q)
     window.canvas.undo_split_clicked.connect(window.on_undo_split, Q)
+    window.canvas.lock_clicked.connect(window.on_lock_clicked, Q)
     window.canvas.nan_route_changed.connect(
         window.on_nan_route_changed, Q)
+
 
 
 ##################################################
@@ -1874,8 +2182,9 @@ from __future__ import annotations
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMenu,
-                             QPushButton, QToolButton, QVBoxLayout)
-
+                             QPushButton, QToolButton, QVBoxLayout,
+                             QDialog)
+from .feature_list import FeatureListPanel
 from core.tree import Node
 from .class_visuals import StackedBar
 
@@ -1884,8 +2193,9 @@ class NodeWidget(QFrame):
     split_best_clicked = pyqtSignal(int)
     split_clicked = pyqtSignal(int)
     undo_split_clicked = pyqtSignal(int)
-    blocked_changed = pyqtSignal(int)
+    lock_clicked = pyqtSignal(int)
     nan_route_changed = pyqtSignal(int, str)
+
 
     WIDTH = 300
 
@@ -1962,18 +2272,16 @@ class NodeWidget(QFrame):
         self.lock_btn = QToolButton()
         self.lock_btn.setText("🔒")
         self.lock_btn.setToolTip("Block features for split_best on this node")
-        self.lock_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.lock_menu = QMenu(self.lock_btn)
-        self._lock_actions = {}
-        for f in features:
-            act = self.lock_menu.addAction(f)
-            act.setCheckable(True)
-            act.setChecked(f in node.blocked_features)
-            act.toggled.connect(lambda checked, feat=f: self._toggle(feat, checked))
-            self._lock_actions[f] = act
-        self.lock_btn.setMenu(self.lock_menu)
+        self.lock_btn.clicked.connect(
+            lambda: self.lock_clicked.emit(node.id))
         head.addWidget(self.lock_btn)
+        self.blocked_lbl = QLabel(str(len(node.blocked_features)))
+        self.blocked_lbl.setObjectName("blocked_count")
+        self.blocked_lbl.setToolTip(
+            "Number of features blocked for split_best on this node")
+        head.addWidget(self.blocked_lbl)
         lay.addLayout(head)
+
 
         # ---------- метрика ----------
         s = node.summary
@@ -2043,17 +2351,11 @@ class NodeWidget(QFrame):
         if not node.is_leaf:
             self.btn_best.setEnabled(False)
             self.btn_manual.setEnabled(False)
-        print(f"[DBG] node {node.id} is_leaf={node.is_leaf} "
-            f"obs_text={info.text()!r} "
-            f"sizeHint={info.sizeHint()} "
-            f"widget_w={self.width()}")
 
-    def _toggle(self, feature: str, checked: bool):
-        if checked:
-            self.node.blocked_features.add(feature)
-        else:
-            self.node.blocked_features.discard(feature)
-        self.blocked_changed.emit(self.node.id)
+
+    def refresh_blocked(self):
+        self.blocked_lbl.setText(str(len(self.node.blocked_features)))
+
 
     def _show_nan_menu(self, btn: QToolButton):
         """Меню смены маршрута NaN после уже сделанного split."""
@@ -2079,6 +2381,30 @@ class NodeWidget(QFrame):
                 lambda checked, r=route: self.nan_route_changed.emit(self.node.id, r))
         menu.exec(btn.mapToGlobal(btn.rect().bottomLeft()))
 
+class LockFeaturesPanel(QDialog):
+    """Список фич для блокировки: поиск, фильтр по типу, сортировка."""
+
+    def __init__(self, node, features, types, parent=None):
+        super().__init__(parent, Qt.WindowType.Popup)
+        self.node = node
+        self.setWindowTitle(f"Blocked features — node {node.id}")
+        self.resize(340, 480)
+        lay = QVBoxLayout(self)
+        self.flist = FeatureListPanel(features, types,
+                                      checkable=True,
+                                      checked=node.blocked_features)
+        self.flist.model.toggled.connect(self._on_toggle)
+        lay.addWidget(self.flist, 1)
+        clear = QPushButton("Unblock all")
+        clear.clicked.connect(lambda: self.flist._bulk("none"))
+        lay.addWidget(clear)
+
+    def _on_toggle(self, name: str, on: bool):
+        if on:
+            self.node.blocked_features.add(name)
+        else:
+            self.node.blocked_features.discard(name)
+
 
 ##################################################
 
@@ -2093,10 +2419,13 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from PyQt6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox,
+from PyQt6.QtWidgets import (QDialog, QDialogButtonBox,
                              QDoubleSpinBox, QFormLayout, QGroupBox,
-                             QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-                             QRadioButton, QVBoxLayout, QWidget)
+                             QHBoxLayout, QLabel, QLineEdit, QListWidget,
+                             QListWidgetItem, QPushButton, QRadioButton,
+                             QVBoxLayout, QWidget)
+from .feature_list import FeatureListPanel
+
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor
 from core.dtypes import TYPE_ICONS, TYPE_LABEL_COLOR, ColumnType
@@ -2111,21 +2440,29 @@ class SplitDialog(QDialog):
         self.setWindowTitle("Manual split")
         self.df, self.types, self.metric = df, types, metric
         self.features = [f for f in features if f not in blocked]
-        self.resize(480, 560)
-
+        self.resize(880, 620)
+        self._feature: str | None = self.features[0] if self.features else None
         root = QVBoxLayout(self)
+        body = QHBoxLayout()
+        # левая колонка: поиск / фильтр / сортировка фич
+        self.feat_panel = FeatureListPanel(self.features, self.types)
+        self.feat_panel.feature_picked.connect(self._on_feature_name)
+        self.feat_panel.setMinimumWidth(300)
+        body.addWidget(self.feat_panel, 1)
+        # правая колонка: форма + группы
+        right = QVBoxLayout()
         form = QFormLayout()
-        self.feature_combo = QComboBox()
-        for f in self.features:
-            self.feature_combo.addItem(f"{TYPE_ICONS[types[f]]} {f}", f)
-            idx = self.feature_combo.count() - 1
-            self.feature_combo.setItemData(
-                idx, QColor(TYPE_LABEL_COLOR), Qt.ItemDataRole.ForegroundRole)
-        form.addRow("Feature:", self.feature_combo)
+        self.feature_lbl = QLabel()
+        if self._feature:
+            self.feature_lbl.setText(
+                f"<span style='color:{TYPE_LABEL_COLOR}'>"
+                f"{TYPE_ICONS[self.types[self._feature]]}</span> {self._feature}")
+        form.addRow("Feature:", self.feature_lbl)
         self.nan_label = QLabel()
         form.addRow(self.nan_label)
-        root.addLayout(form)
-
+        right.addLayout(form)
+        body.addLayout(right, 2)
+        root.addLayout(body)
         # numeric area
         self.num_group = QGroupBox("Numeric split")
         nl = QVBoxLayout(self.num_group)
@@ -2138,15 +2475,27 @@ class SplitDialog(QDialog):
         nl.addWidget(self.rb_cut)
         nl.addWidget(self.cutoff)
         nl.addWidget(self.rb_nan)
-        root.addWidget(self.num_group)
-
+        right.addWidget(self.num_group)
         # categorical area
         self.cat_group = QGroupBox("Values going to the LEFT child "
                                    "(all others go right)")
         cl = QVBoxLayout(self.cat_group)
+        self.cat_search = QLineEdit()
+        self.cat_search.setPlaceholderText("Filter values…")
+        self.cat_search.setClearButtonEnabled(True)
+        self.cat_search.textChanged.connect(self._filter_cats)
+        cl.addWidget(self.cat_search)
         self.cat_list = QListWidget()
         cl.addWidget(self.cat_list)
+        cat_btns = QHBoxLayout()
+        for label, on in (("All", True), ("None", False)):
+            b = QPushButton(label)
+            b.clicked.connect(lambda _, o=on: self._bulk_cats(o))
+            cat_btns.addWidget(b)
+        cat_btns.addStretch()
+        cl.addLayout(cat_btns)
         root.addWidget(self.cat_group)
+
 
         # NaN policy
         self.nan_group = QGroupBox("NaN handling")
@@ -2164,13 +2513,13 @@ class SplitDialog(QDialog):
             self.nan_radios[key] = rb
             gl.addWidget(rb)
         self.nan_radios["separate"].setChecked(True)
-        root.addWidget(self.nan_group)
+        right.addWidget(self.nan_group)
         self.nan_hint = QLabel()
         self.nan_hint.setWordWrap(True)
         self.nan_hint.setStyleSheet(
             "color:#555; font-style:italic; background:#f5f7fa;"
             "padding:4px; border-radius:4px;")
-        root.addWidget(self.nan_hint)
+        right.addWidget(self.nan_hint)
 
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
                               | QDialogButtonBox.StandardButton.Cancel)
@@ -2178,14 +2527,15 @@ class SplitDialog(QDialog):
         bb.rejected.connect(self.reject)
         root.addWidget(bb)
 
-        self.feature_combo.currentIndexChanged.connect(self._on_feature)
-        if self.features:
-            self._on_feature(0)
+        if self._feature:
+            self._on_feature_name(self._feature)
 
-    def _on_feature(self, _i):
-        feat = self.feature_combo.currentData()
-        if feat is None:
-            return
+
+    def _on_feature_name(self, feat: str):
+        self._feature = feat
+        self.feature_lbl.setText(
+            f"<span style='color:{TYPE_LABEL_COLOR}'>"
+            f"{TYPE_ICONS[self.types[feat]]}</span> {feat}")
         x = self.df[feat]
         n_nan = int(x.isna().sum())
         pct = 100.0 * n_nan / max(len(x), 1)
@@ -2211,6 +2561,11 @@ class SplitDialog(QDialog):
         if is_num:
             xv = pd.to_numeric(x, errors="coerce")
             if xv.notna().any():
+                lo, hi = float(xv.min()), float(xv.max())
+                self.cutoff.setRange(lo - (hi - lo) * 0.1 - 1,
+                                     hi + (hi - lo) * 0.1 + 1)
+                is_int = bool((xv % 1 == 0).all())
+                self.cutoff.setDecimals(0 if is_int else 6)
                 self.cutoff.setValue(float(xv.median()))
         else:
             self.cat_list.clear()
@@ -2227,7 +2582,7 @@ class SplitDialog(QDialog):
         return "ignore"
 
     def build_candidate(self) -> SplitCandidate | None:
-        feat = self.feature_combo.currentData()
+        feat = self._feature
         if feat is None:
             return None
         route = self.nan_route()
@@ -2250,6 +2605,19 @@ class SplitDialog(QDialog):
         return SplitCandidate(feat, "categorical_subset", categories=cats,
                               nan_route=route, nan_rows=n_nan,
                               metric=self.metric)
+
+    def _filter_cats(self, text: str):
+        t = text.strip().lower()
+        for i in range(self.cat_list.count()):
+            self.cat_list.item(i).setHidden(
+                t not in self.cat_list.item(i).text().lower())
+
+    def _bulk_cats(self, on: bool):
+        for i in range(self.cat_list.count()):
+            if not self.cat_list.item(i).isHidden():
+                self.cat_list.item(i).setCheckState(
+                    Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
+
 
 
 
@@ -2282,7 +2650,9 @@ class TreeCanvas(QGraphicsView):
     split_best_clicked = pyqtSignal(int)
     split_clicked = pyqtSignal(int)
     undo_split_clicked = pyqtSignal(int)
-    nan_route_changed = pyqtSignal(int, str)          
+    lock_clicked = pyqtSignal(int)
+    nan_route_changed = pyqtSignal(int, str)
+     
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -2293,6 +2663,8 @@ class TreeCanvas(QGraphicsView):
         self.setTransformationAnchor(
             QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.model: DecisionTreeModel | None = None
+        self._proxies: dict[int, object] = {}     # node_id -> QGraphicsProxyWidget
+
 
     # --------------------------------------------------------- navigation
 
@@ -2310,6 +2682,7 @@ class TreeCanvas(QGraphicsView):
     def rebuild(self, model: DecisionTreeModel):
         self.model = model
         self._scene.clear()
+        self._proxies.clear()
 
         # 1) цвета классов из распределения в корне
         colors = build_class_colors(model)
@@ -2327,11 +2700,14 @@ class TreeCanvas(QGraphicsView):
             w.split_best_clicked.connect(self.split_best_clicked)
             w.split_clicked.connect(self.split_clicked)
             w.undo_split_clicked.connect(self.undo_split_clicked)
+            w.lock_clicked.connect(self.lock_clicked)
             w.nan_route_changed.connect(self.nan_route_changed)
             proxy = self._scene.addWidget(w)
             proxy.setPos(x, y)
             proxies[nid] = proxy
+            self._proxies[nid] = proxy
             heights[nid] = w.sizeHint().height()
+
 
         # 4) пересчёт Y — карточки разной высоты не должны пересекаться
         depth_h: dict[int, int] = {}
@@ -2457,6 +2833,11 @@ class TreeCanvas(QGraphicsView):
         bg.setZValue(-1)                      # behind title / labels / swatches
         self._scene.addItem(bg)
 
+
+    def widget_for(self, node_id: int):
+        proxy = self._proxies.get(node_id)
+        return proxy.widget() if proxy else None
+
     # ------------------------------------------------------------ export
 
     def export_png(self, path: str) -> None:
@@ -2468,6 +2849,8 @@ class TreeCanvas(QGraphicsView):
         self._scene.render(painter, target=rect)
         painter.end()
         img.save(path, "PNG")
+
+
 
 
 ##################################################

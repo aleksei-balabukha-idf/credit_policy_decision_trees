@@ -48,7 +48,7 @@ def _looks_like_date(s: pd.Series) -> bool:
         if parsed.notna().mean() >= 0.9:
             return True
     try:
-        parsed = pd.to_datetime(sample, errors="coerce", dayfirst=True)
+        parsed = pd.to_datetime(sample, errors="coerce", dayfirst=True, format="mixed")
         return bool(parsed.notna().mean() >= 0.9)
     except (ValueError, TypeError):
         return False

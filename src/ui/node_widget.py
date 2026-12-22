@@ -4,8 +4,9 @@ from __future__ import annotations
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMenu,
-                             QPushButton, QToolButton, QVBoxLayout)
-
+                             QPushButton, QToolButton, QVBoxLayout,
+                             QDialog)
+from .feature_list import FeatureListPanel
 from core.tree import Node
 from .class_visuals import StackedBar
 
@@ -14,8 +15,9 @@ class NodeWidget(QFrame):
     split_best_clicked = pyqtSignal(int)
     split_clicked = pyqtSignal(int)
     undo_split_clicked = pyqtSignal(int)
-    blocked_changed = pyqtSignal(int)
+    lock_clicked = pyqtSignal(int)
     nan_route_changed = pyqtSignal(int, str)
+
 
     WIDTH = 300
 
@@ -92,18 +94,16 @@ class NodeWidget(QFrame):
         self.lock_btn = QToolButton()
         self.lock_btn.setText("🔒")
         self.lock_btn.setToolTip("Block features for split_best on this node")
-        self.lock_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.lock_menu = QMenu(self.lock_btn)
-        self._lock_actions = {}
-        for f in features:
-            act = self.lock_menu.addAction(f)
-            act.setCheckable(True)
-            act.setChecked(f in node.blocked_features)
-            act.toggled.connect(lambda checked, feat=f: self._toggle(feat, checked))
-            self._lock_actions[f] = act
-        self.lock_btn.setMenu(self.lock_menu)
+        self.lock_btn.clicked.connect(
+            lambda: self.lock_clicked.emit(node.id))
         head.addWidget(self.lock_btn)
+        self.blocked_lbl = QLabel(str(len(node.blocked_features)))
+        self.blocked_lbl.setObjectName("blocked_count")
+        self.blocked_lbl.setToolTip(
+            "Number of features blocked for split_best on this node")
+        head.addWidget(self.blocked_lbl)
         lay.addLayout(head)
+
 
         # ---------- метрика ----------
         s = node.summary
@@ -126,8 +126,13 @@ class NodeWidget(QFrame):
             if self.class_colors and s["distribution"]:
                 lay.addWidget(StackedBar(s["distribution"], self.class_colors))
         else:
-            pred = QLabel(f"mean: {s.get('prediction'):.6g}   "
-                          f"std: {s.get('std', 0):.6g}")
+            pred_val = s.get("prediction")
+            if pred_val is None:
+                pred = QLabel("mean: n/a (no valid target values)   "
+                              "std: n/a")
+            else:
+                pred = QLabel(f"mean: {pred_val:.6g}   "
+                              f"std: {s.get('std', 0):.6g}")
             pred.setWordWrap(True)
             lay.addWidget(pred)
 
@@ -173,17 +178,11 @@ class NodeWidget(QFrame):
         if not node.is_leaf:
             self.btn_best.setEnabled(False)
             self.btn_manual.setEnabled(False)
-        print(f"[DBG] node {node.id} is_leaf={node.is_leaf} "
-            f"obs_text={info.text()!r} "
-            f"sizeHint={info.sizeHint()} "
-            f"widget_w={self.width()}")
 
-    def _toggle(self, feature: str, checked: bool):
-        if checked:
-            self.node.blocked_features.add(feature)
-        else:
-            self.node.blocked_features.discard(feature)
-        self.blocked_changed.emit(self.node.id)
+
+    def refresh_blocked(self):
+        self.blocked_lbl.setText(str(len(self.node.blocked_features)))
+
 
     def _show_nan_menu(self, btn: QToolButton):
         """Меню смены маршрута NaN после уже сделанного split."""
@@ -208,3 +207,27 @@ class NodeWidget(QFrame):
             act.triggered.connect(
                 lambda checked, r=route: self.nan_route_changed.emit(self.node.id, r))
         menu.exec(btn.mapToGlobal(btn.rect().bottomLeft()))
+
+class LockFeaturesPanel(QDialog):
+    """Список фич для блокировки: поиск, фильтр по типу, сортировка."""
+
+    def __init__(self, node, features, types, parent=None):
+        super().__init__(parent, Qt.WindowType.Popup)
+        self.node = node
+        self.setWindowTitle(f"Blocked features — node {node.id}")
+        self.resize(340, 480)
+        lay = QVBoxLayout(self)
+        self.flist = FeatureListPanel(features, types,
+                                      checkable=True,
+                                      checked=node.blocked_features)
+        self.flist.model.toggled.connect(self._on_toggle)
+        lay.addWidget(self.flist, 1)
+        clear = QPushButton("Unblock all")
+        clear.clicked.connect(lambda: self.flist._bulk("none"))
+        lay.addWidget(clear)
+
+    def _on_toggle(self, name: str, on: bool):
+        if on:
+            self.node.blocked_features.add(name)
+        else:
+            self.node.blocked_features.discard(name)

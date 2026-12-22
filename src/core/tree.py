@@ -112,7 +112,7 @@ class DecisionTreeModel:
                 f"Max depth {self.max_depth} reached — node {node.id} cannot be split.")
 
         masks_df = self.get_data(node.id)
-        res = apply_split(masks_df, cand)
+        res = apply_split(masks_df, cand, log_call=False)
 
         warnings: list[str] = []
         is_nan_split = (cand.kind == "nan_split")

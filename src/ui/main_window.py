@@ -6,11 +6,16 @@ import logging
 import copy
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QDockWidget,
-                             QFileDialog, QFormLayout, QHBoxLayout, QLabel,
+from PyQt6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox,
+                             QDockWidget, QDoubleSpinBox, QFileDialog,
+                             QFormLayout, QGroupBox, QHBoxLayout, QLabel,
+                             QLineEdit, QListWidget, QListWidgetItem,
                              QMainWindow, QMessageBox, QProgressDialog,
-                             QSpinBox, QTableWidget, QTableWidgetItem,
-                             QToolBar, QVBoxLayout, QWidget)
+                             QPushButton, QRadioButton, QSpinBox, QToolBar,
+                             QVBoxLayout, QWidget)
+from .feature_list import FeatureListPanel
+
+
 from PyQt6.QtGui import QAction
 
 from core.csv_loader import CSVLoadError, CSVOptions, load_csv
@@ -35,50 +40,36 @@ class TreeSetupDialog(QDialog):
     def __init__(self, df, types, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Tree settings")
-        self.resize(700, 520)
         self.df, self.types = df, dict(types)
         cols = list(df.columns)
-
+        self.resize(700, 640)
         root = QVBoxLayout(self)
         form = QFormLayout()
-        self.target = QComboBox(); self.target.addItems(cols)
+        self.target = QComboBox()
+        self.target.addItems(cols)
+        self.target.setEditable(True)                      # поиск по 50+ колонкам
+        self.target.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        form.addRow("Target:", self.target)
         self.metric = QComboBox()
-        self.metric.addItem("Gini (classification)", Metric.GINI)
-        self.metric.addItem("Entropy (classification)", Metric.ENTROPY)
-        self.metric.addItem("Variance / MSE (regression)", Metric.MSE)
-        self.metric.setCurrentIndex(0)  # Gini — по умолчанию (classification-first)
-        self.min_leaf = QSpinBox(); self.min_leaf.setRange(1, 10**9)
-        self.min_leaf.setValue(max(1, len(df) // 100))
-        self.max_depth = QSpinBox(); self.max_depth.setRange(1, 100)
+        for m in Metric:
+            self.metric.addItem(m.value, m)
+        form.addRow("Metric:", self.metric)
+        self.min_leaf = QSpinBox()
+        self.min_leaf.setRange(1, 10_000)
+        self.min_leaf.setValue(20)
+        form.addRow("Min leaf:", self.min_leaf)
+        self.max_depth = QSpinBox()
+        self.max_depth.setRange(1, 20)
         self.max_depth.setValue(6)
-        form.addRow("Target variable:", self.target)
-        form.addRow("Split metric:", self.metric)
-        form.addRow("Min leaf size:", self.min_leaf)
         form.addRow("Max depth:", self.max_depth)
         root.addLayout(form)
+        root.addWidget(QLabel("Features used for splits:"))
+        self.feat_list = FeatureListPanel(cols, self.types,
+                                          checkable=True, checked=cols,
+                                          editable_types=True)
 
-        root.addWidget(QLabel("Features used for splits "
-                              "( (Numeric) numeric, (Categorical) categorical, (Date) date-as-int):"))
-        self.table = QTableWidget(len(cols), 3)
-        self.table.setHorizontalHeaderLabels(["Use", "Feature", "Type"])
-        self._type_combos = {}
-        for i, c in enumerate(cols):
-            chk = QTableWidgetItem()
-            chk.setCheckState(Qt.CheckState.Checked)
-            self.table.setItem(i, 0, chk)
-            name_lbl = QLabel(
-                f"<span style='color:{TYPE_LABEL_COLOR}'>"
-                f"{TYPE_ICONS[self.types[c]]}</span> {c}")
-            name_lbl.setTextFormat(Qt.TextFormat.RichText)
-            name_lbl.setContentsMargins(4, 0, 4, 0)
-            self.table.setCellWidget(i, 1, name_lbl)
-            combo = QComboBox(); combo.addItems([t.value for t in ColumnType])
-            combo.setCurrentText(self.types[c].value)
-            combo.currentTextChanged.connect(
-                lambda txt, row=i, col=c: self._on_type(row, col, txt))
-            self.table.setCellWidget(i, 2, combo)
-            self._type_combos[c] = combo
-        root.addWidget(self.table)
+        self.feat_list.model.type_changed.connect(self._on_type_changed)
+        root.addWidget(self.feat_list, 1)
 
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
                               | QDialogButtonBox.StandardButton.Cancel)
@@ -95,52 +86,44 @@ class TreeSetupDialog(QDialog):
    # --------------------------------------------------------------- валидация
 
     def accept(self):
-        """Проверка совместимости типа целевой переменной и метрики.
+        """Compatibility check: target type vs metric (see core.metrics)."""
+        from core.metrics import validate_metric_vs_target
 
-        Categorical target + Regression metric (MSE/MEAN) — несовместимо:
-        дерево не сможет вычислить среднее по строковым классам.
-        Показываем предупреждение и НЕ закрываем диалог.
-        """
         target = self.target.currentText()
         metric = self.metric.currentData()
-        target_type = self.types.get(target, ColumnType.NUMERIC)
 
-        if target_type == ColumnType.CATEGORICAL and metric in self._REGRESSION_METRICS:
-            QMessageBox.warning(
-                self,
-                "Metric / target type mismatch",
-                f"Target column “{target}” has type “{target_type.value}”, "
-                f"but the selected split metric is a regression metric "
-                f"(“{metric.value}”).\n\n"
-                "Regression metrics (Variance/MSE, Mean) require a "
-                "numeric or date target column.\n\n"
-                "Please either:\n"
-                "   • change the target column type to Numeric or Date, or\n"
-                "   • select a classification metric (Gini or Entropy)."
+        y = self.df[target]
+        # DATE columns are stored as Int64 YYYYMMDD — treat as numeric
+        ok, msg = validate_metric_vs_target(metric.value, y)
+        if not ok:
+            is_hard_error = (
+                self.types.get(target) == ColumnType.CATEGORICAL
+                and metric in self._REGRESSION_METRICS
             )
-            return  # диалог остаётся открытым
-
+            if is_hard_error:
+                QMessageBox.warning(self, "Metric / target type mismatch", msg)
+                return  # диалог остаётся открытым
+            # подтверждение: числовой target с малым числом классов
+            ans = QMessageBox.question(
+                self, "Please confirm the metric", msg,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if ans != QMessageBox.StandardButton.Yes:
+                return
         super().accept()
 
-    def _on_type(self, row, col, txt):
-        self.types[col] = ColumnType(txt)
-        lbl = self.table.cellWidget(row, 1)
-        if lbl:
-            lbl.setText(
-                f"<span style='color:{TYPE_LABEL_COLOR}'>"
-                f"{TYPE_ICONS[self.types[col]]}</span> {col}")
+    def _on_type_changed(self, col: str, t: ColumnType):
+        self.types[col] = t
+
 
     def values(self):
-        checked = []
-        for i in range(self.table.rowCount()):
-            if self.table.item(i, 0).checkState() == Qt.CheckState.Checked:
-                checked.append(self.df.columns[i])
         target = self.target.currentText()
-        features = [c for c in checked if c != target]
+        features = [c for c in self.feat_list.checked_features() if c != target]
         return {"target": target, "features": features, "types": self.types,
                 "metric": self.metric.currentData(),
                 "min_leaf": self.min_leaf.value(),
                 "max_depth": self.max_depth.value()}
+
 
 
 class MainWindow(QMainWindow):
@@ -254,6 +237,10 @@ class MainWindow(QMainWindow):
             self.canvas.export_png(path)
             log.info("tree exported to %s", path)
 
+    def closeEvent(self, event):
+        self.log_panel.detach()
+        super().closeEvent(event)    
+
     # ---------------------------------------------------------- splitting
 
     def on_split_best(self, node_id: int):
@@ -353,7 +340,6 @@ class MainWindow(QMainWindow):
         node = self.model.get_node(node_id)
         if node.split is None or node.split.nan_route == new_route:
             return
-
         # есть ли под узлом вложенные split'?
         has_deep = any(c.children for c in node.children.values())
         if has_deep:
@@ -368,17 +354,14 @@ class MainWindow(QMainWindow):
                 QMessageBox.StandardButton.No)
             if ans != QMessageBox.StandardButton.Yes:
                 return
-
         new_cand = copy.deepcopy(node.split)
         new_cand.nan_route = new_route
-
         try:
             self.model.check_can_split(node, new_cand)
         except SplitNotAllowed as exc:
             QMessageBox.information(self, "Cannot change NaN handling",
                                     str(exc))
             return
-
         self.model.undo_split(node_id)
         self.model.split_node(node_id, new_cand)   # уже проверено, не упадёт
         if self.model.last_split_warnings:
@@ -386,6 +369,23 @@ class MainWindow(QMainWindow):
                 self, "NaN leaf smaller than min leaf",
                 "\n\n".join(self.model.last_split_warnings))
         self.canvas.rebuild(self.model)
+
+    def on_lock_clicked(self, node_id: int):
+        from .node_widget import LockFeaturesPanel
+        w = self.canvas.widget_for(node_id)
+        panel = LockFeaturesPanel(self.model.get_node(node_id),
+                                  self.model.features, self.model.types, self)
+        # позиционируем справа от карточки узла
+        if w is not None:
+            top_right = w.mapToGlobal(w.rect().topRight())
+            screen = self.screen().availableGeometry()
+            x = min(top_right.x() + 8, screen.right() - panel.width() - 8)
+            y = max(top_right.y() - 8, screen.top() + 8)
+            panel.move(x, y)
+        panel.exec()
+        w.refresh_blocked() if w is not None else None
+
+
 
     def _iter_subtree(self, node):
         yield node
@@ -405,5 +405,6 @@ def wire_signals(window: MainWindow):
     window.canvas.split_best_clicked.connect(window.on_split_best, Q)
     window.canvas.split_clicked.connect(window.on_split_manual, Q)
     window.canvas.undo_split_clicked.connect(window.on_undo_split, Q)
+    window.canvas.lock_clicked.connect(window.on_lock_clicked, Q)
     window.canvas.nan_route_changed.connect(
         window.on_nan_route_changed, Q)

@@ -26,6 +26,18 @@ log = logging.getLogger("dtree.split")
 NAN_POLICIES = ("left", "right", "separate", "ignore")
 
 
+def fmt_num(v) -> str:
+    """Полная запись числа без экспоненты: 20250101.0 -> '20250101',
+    0.5 -> '0.5'. Никаких 'e+07' в интерфейсе."""
+    if v is None:
+        return "?"
+    f = float(v)
+    if f.is_integer() and abs(f) < 1e15:
+        return str(int(f))
+    return f"{f:.6f}".rstrip("0").rstrip(".")
+
+
+
 class CancelledError(Exception):
     """Raised inside split_best when the user presses Cancel."""
 
@@ -45,9 +57,9 @@ class SplitCandidate:
         """Human-readable rule leading to a child ('left'/'right'/'separate')."""
         if self.kind == "numeric_cutoff":
             if side == "left":
-                return f"{self.feature} <= {self.cutoff:g}"
+                return f"{self.feature} <= {fmt_num(self.cutoff)}"
             if side == "right":
-                return f"{self.feature} > {self.cutoff:g}"
+                return f"{self.feature} > {fmt_num(self.cutoff)}"
             return f"{self.feature} is NaN"
         if self.kind == "nan_split":
             if side == "left":
@@ -104,11 +116,13 @@ def split_masks(x: pd.Series, cand: SplitCandidate) -> dict[str, np.ndarray]:
             "nan": nan if cand.nan_route == "separate" else np.zeros(len(x), bool)}
 
 
-def apply_split(df: pd.DataFrame, cand: SplitCandidate) -> dict:
+def apply_split(df: pd.DataFrame, cand: SplitCandidate,
+                log_call: bool = True) -> dict:
     masks = split_masks(df[cand.feature], cand)
-    log.info("split applied: %s | left=%d right=%d nan=%d",
-             cand.condition("left"), masks["left"].sum(),
-             masks["right"].sum(), masks["nan"].sum())
+    if log_call:
+        log.info("split applied: %s | left=%d right=%d nan=%d",
+                 cand.condition("left"), masks["left"].sum(),
+                 masks["right"].sum(), masks["nan"].sum())
     return {"left": df[masks["left"]], "right": df[masks["right"]],
             "separate": df[masks["nan"]] if masks["nan"].any() else None,
             "nan_rows": int(df[cand.feature].isna().sum())}

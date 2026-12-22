@@ -5,8 +5,13 @@ from __future__ import annotations
 from PyQt6.QtCore import QAbstractTableModel, QModelIndex, Qt
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox,
-                             QHBoxLayout, QHeaderView, QLabel, QMessageBox,
-                             QTableView, QVBoxLayout)
+                             QHBoxLayout, QHeaderView, QLabel,
+                             QMessageBox, QPushButton, QTableView,
+                             QVBoxLayout)
+
+from .feature_list import FeatureListPanel
+
+
 
 from core.csv_loader import CSVLoadError, CSVOptions, load_preview, sniff_options
 from core.dtypes import (TYPE_ICONS, TYPE_LABEL_COLOR, ColumnType,
@@ -104,9 +109,11 @@ class SniffPreviewDialog(QDialog):
 
         # --- per-column type overrides
         root.addWidget(QLabel("Column types (changeable):"))
-        self.type_combos: dict[str, QComboBox] = {}
-        self.types_box = QVBoxLayout()
-        root.addLayout(self.types_box)
+        self.feat_list = FeatureListPanel([], {}, checkable=True,
+                                          editable_types=True)
+        self.feat_list.setMinimumHeight(240)
+        root.addWidget(self.feat_list, 1)   # stretch=1: панель живёт в границах диалога
+
 
         # --- buttons
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
@@ -124,40 +131,15 @@ class SniffPreviewDialog(QDialog):
                           decimal=self.dec.currentText())
 
     def _reload(self):
-        for w in list(self.type_combos.values()):
-            w.setParent(None)
-        self.type_combos.clear()
-        while self.types_box.count():
-            item = self.types_box.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
-            elif item.layout():
-                while item.layout().count():
-                    sub = item.layout().takeAt(0)
-                    if sub.widget():
-                        sub.widget().deleteLater()
         try:
             df, types = load_preview(self.path, self.current_options(), n_rows=20)
         except CSVLoadError as exc:
             QMessageBox.critical(self, "Preview failed", str(exc))
             return
         self.table.setModel(PreviewModel(df, types))
-        row_layout = None
-        for i, col in enumerate(df.columns):
-            if i % 4 == 0:
-                row_layout = QHBoxLayout()
-                self.types_box.addLayout(row_layout)
-            combo = QComboBox()
-            combo.addItems([t.value for t in ColumnType])
-            combo.setCurrentText(types[col].value)
-            self.type_combos[col] = combo
-            lbl = QLabel(
-                f"<span style='color:{TYPE_LABEL_COLOR}'>"
-                f"{TYPE_ICONS[types[col]]}</span> {col}:")
-            lbl.setTextFormat(Qt.TextFormat.RichText)
-            row_layout.addWidget(lbl)
-            row_layout.addWidget(combo)
+        self.feat_list.set_data(list(df.columns), types)
+
 
     def type_overrides(self) -> dict[str, ColumnType]:
-        return {c: ColumnType(cb.currentText())
-                for c, cb in self.type_combos.items()}
+        return self.feat_list.types_dict()
+

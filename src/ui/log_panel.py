@@ -15,8 +15,12 @@ class QtLogHandler(logging.Handler, QObject):
         logging.Handler.__init__(self)
         QObject.__init__(self)
 
-    def emit(self, record: logging.LogRecord):
-        self.record_ready.emit(self.format(record))
+    def emit(self, record):
+        msg = self.format(record)
+        try:
+            self.record_ready.emit(msg)
+        except RuntimeError:
+            pass
 
 
 class LogPanel(QPlainTextEdit):
@@ -27,12 +31,28 @@ class LogPanel(QPlainTextEdit):
         self.setReadOnly(True)
         self.setMaximumBlockCount(5000)
         self.lines: list[str] = []
-        handler = QtLogHandler()
-        handler.setLevel(logging.INFO)
-        handler.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%H:%M:%S"))
-        handler.record_ready.connect(self._append)
-        logging.getLogger("dtree").addHandler(handler)
+        self._handler = QtLogHandler()
+        self._handler.setLevel(logging.INFO)
+        self._handler.setFormatter(
+            logging.Formatter("%(asctime)s %(message)s", "%H:%M:%S"))
+        self._handler.record_ready.connect(self._append)
+        logging.getLogger("dtree").addHandler(self._handler)
 
+
+    def detach(self):
+        """Отцепить хендлер от логгера до закрытия приложения, чтобы
+        logging.shutdown не трогал уже удалённый Qt-объект."""
+        logging.getLogger("dtree").removeHandler(self._handler)
+        self._handler.close()
+        # Последняя сильная ссылка умирает: Qt-объект удаляется штатно,
+        # слабая ссылка выпадает из logging._handlerList, и shutdown
+        # больше не пытается дергать удалённый QObject.
+        self._handler = None
+
+
+    MAX_LINES = 5000
     def _append(self, text: str):
         self.lines.append(text)
+        if len(self.lines) > self.MAX_LINES:
+            del self.lines[:-self.MAX_LINES]
         self.appendPlainText(text)

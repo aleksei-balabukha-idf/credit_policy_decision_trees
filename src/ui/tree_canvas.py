@@ -20,7 +20,9 @@ class TreeCanvas(QGraphicsView):
     split_best_clicked = pyqtSignal(int)
     split_clicked = pyqtSignal(int)
     undo_split_clicked = pyqtSignal(int)
-    nan_route_changed = pyqtSignal(int, str)          
+    lock_clicked = pyqtSignal(int)
+    nan_route_changed = pyqtSignal(int, str)
+     
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -31,6 +33,8 @@ class TreeCanvas(QGraphicsView):
         self.setTransformationAnchor(
             QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.model: DecisionTreeModel | None = None
+        self._proxies: dict[int, object] = {}     # node_id -> QGraphicsProxyWidget
+
 
     # --------------------------------------------------------- navigation
 
@@ -48,6 +52,7 @@ class TreeCanvas(QGraphicsView):
     def rebuild(self, model: DecisionTreeModel):
         self.model = model
         self._scene.clear()
+        self._proxies.clear()
 
         # 1) цвета классов из распределения в корне
         colors = build_class_colors(model)
@@ -65,11 +70,14 @@ class TreeCanvas(QGraphicsView):
             w.split_best_clicked.connect(self.split_best_clicked)
             w.split_clicked.connect(self.split_clicked)
             w.undo_split_clicked.connect(self.undo_split_clicked)
+            w.lock_clicked.connect(self.lock_clicked)
             w.nan_route_changed.connect(self.nan_route_changed)
             proxy = self._scene.addWidget(w)
             proxy.setPos(x, y)
             proxies[nid] = proxy
+            self._proxies[nid] = proxy
             heights[nid] = w.sizeHint().height()
+
 
         # 4) пересчёт Y — карточки разной высоты не должны пересекаться
         depth_h: dict[int, int] = {}
@@ -195,6 +203,11 @@ class TreeCanvas(QGraphicsView):
         bg.setZValue(-1)                      # behind title / labels / swatches
         self._scene.addItem(bg)
 
+
+    def widget_for(self, node_id: int):
+        proxy = self._proxies.get(node_id)
+        return proxy.widget() if proxy else None
+
     # ------------------------------------------------------------ export
 
     def export_png(self, path: str) -> None:
@@ -206,3 +219,4 @@ class TreeCanvas(QGraphicsView):
         self._scene.render(painter, target=rect)
         painter.end()
         img.save(path, "PNG")
+

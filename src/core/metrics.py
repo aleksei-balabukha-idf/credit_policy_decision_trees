@@ -30,29 +30,31 @@ def validate_metric_vs_target(metric_name: str, y: pd.Series) -> tuple[bool, str
     CLASSIFICATION_METRICS = {"gini", "entropy"}
     metric = metric_name.lower().strip()
     is_target_numeric = pd.api.types.is_numeric_dtype(y)
-    # case when Target is categorical, but metric is used for Regression
+
+    # Categorical target + regression metric — hard error, dialog stays open
     if not is_target_numeric and metric in REGRESSION_METRICS:
         return False, (
-            f"Error: Chosen metric: '{metric_name}', which can be used for Regression and not Classification."
-            f"Your target variable is of type: '{y.dtype}' (category).\n\n"
-            "Solution: \n"
-            "1. Change metric to Gini or Entropy (Classification).\n"
-            "2. Or change data type for target variable (to numeric) \n."
-            "3. Or change target variable"
+            f"The chosen metric '{metric_name}' is a regression metric, "
+            f"but the target column has type '{y.dtype}' (categorical).\n\n"
+            "To fix this, either:\n"
+            "  1. switch the metric to Gini or Entropy (classification), or\n"
+            "  2. change the target column type to Numeric/Date, or\n"
+            "  3. pick a different target column."
         )
-    # If target cariable is numeric, but Metric is Gini or Entropy (classification) (can be missleading)
+    # Numeric target + classification metric: suspicious if the target
+    # has few unique values (likely encoded categories — probably intended,
+    # but worth confirming)
     if is_target_numeric and metric in CLASSIFICATION_METRICS:
-        # Additionally: если в числовой цели мало уникальных значений, это может быть категория
         if y.nunique(dropna=True) <= 10:
             return False, (
-                f"Предупреждение: Целевая переменная числовая, но имеет мало уникальных значений ({y.nunique()}). "
-                f"Выбрана метрика классификации '{metric_name}'.\n\n"
-                "Решение: \n"
-                "1. Если это категории, закодированные числами (0, 1, 2) — всё в порядке.\n"
-                "2. Если это непрерывные числа — лучше использовать MSE."
-            )    
+                f"The target is numeric but has only {y.nunique()} unique "
+                f"value(s), and the classification metric '{metric_name}' "
+                f"is selected.\n\n"
+                "If the values are encoded categories (0/1/2) — this is "
+                "fine, confirm to continue.\n"
+                "If the target is continuous, use MSE instead."
+            )
     return True, ""
-
 
 def is_classification_target(y: pd.Series) -> bool:
     """Classification if categorical/bool or few unique values."""
