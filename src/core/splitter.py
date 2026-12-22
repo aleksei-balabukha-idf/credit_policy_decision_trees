@@ -187,6 +187,18 @@ def _best_numeric_cutoff(x: np.ndarray, y: np.ndarray, metric: Metric,
     return float((x[b - 1] + x[b]) / 2), float(gains[i])
 
 
+def best_cutoff_for_feature(df: pd.DataFrame, feature: str, target: str,
+                            metric: Metric, min_leaf: int = 1) -> tuple[float | None, float]:
+    """Лучший cut-off для ОДНОЙ выбранной переменной (для авто-кнопки в SplitDialog).
+    Игнорирует выбор маршрута NaN — это отдельная настройка в диалоге.
+    Возвращает (cutoff, gain) или (None, -inf), если сплит невозможен
+    (константная колонка, слишком мало строк под min_leaf и т.п.).
+    """
+    x = pd.to_numeric(df[feature], errors="coerce").to_numpy(dtype="float64")
+    y = df[target].to_numpy()
+    return _best_numeric_cutoff(x, y, metric, min_leaf)
+
+
 # ---------------------------------------------------- categorical search
 
 def _best_categorical_subset(x: pd.Series, y: np.ndarray, metric: Metric,

@@ -283,7 +283,9 @@ class MainWindow(QMainWindow):
         node = self.model.get_node(node_id)
         df = self.model.get_data(node_id)
         dlg = SplitDialog(df, self.model.features, self.model.types,
-                          self.model.metric, node.blocked_features, self)
+                          self.model.metric, node.blocked_features,
+                          target=self.model.target,
+                          min_leaf=self.model.min_leaf, parent=self)
         if not dlg.exec():
             return
         cand = dlg.build_candidate()

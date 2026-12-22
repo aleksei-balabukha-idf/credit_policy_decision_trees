@@ -14,16 +14,19 @@ from .feature_list import FeatureListPanel
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor
 from core.dtypes import TYPE_ICONS, TYPE_LABEL_COLOR, ColumnType
-from core.splitter import NAN_POLICIES, SplitCandidate
+from core.splitter import NAN_POLICIES, SplitCandidate, best_cutoff_for_feature, fmt_num
 
 
 class SplitDialog(QDialog):
     def __init__(self, df: pd.DataFrame, features: list[str],
                  types: dict[str, ColumnType], metric, blocked: set[str],
+                 target: str = "", min_leaf: int = 1,
                  parent=None):
         super().__init__(parent)
         self.setWindowTitle("Manual split")
         self.df, self.types, self.metric = df, types, metric
+        self.target = target
+        self.min_leaf = min_leaf
         self.features = [f for f in features if f not in blocked]
         self.resize(880, 620)
         self._feature: str | None = self.features[0] if self.features else None
@@ -57,9 +60,23 @@ class SplitDialog(QDialog):
         self.cutoff = QDoubleSpinBox()
         self.cutoff.setDecimals(6)
         self.cutoff.setRange(-1e15, 1e15)
+        # --- строка: cut-off + кнопка авто-подбора ---
+        cut_row = QHBoxLayout()
+        cut_row.addWidget(self.cutoff, stretch=1)
+        self.btn_auto = QPushButton("auto best")
+        self.btn_auto.setToolTip(
+            "Automatically pick the cut-off with the highest gain\n"
+            "for the selected feature (uses min leaf from tree settings).")
+        self.btn_auto.clicked.connect(self._auto_cutoff)
+        cut_row.addWidget(self.btn_auto)
+        # ---
         nl.addWidget(self.rb_cut)
-        nl.addWidget(self.cutoff)
+        nl.addLayout(cut_row)
         nl.addWidget(self.rb_nan)
+        self.auto_lbl = QLabel("")          # подпись с результатом авто-подбора
+        self.auto_lbl.setWordWrap(True)
+        self.auto_lbl.setStyleSheet("color:#2a6a2a; font-style:italic;")
+        nl.addWidget(self.auto_lbl)
         right.addWidget(self.num_group)
         # categorical area
         self.cat_group = QGroupBox("Values going to the LEFT child "
@@ -80,8 +97,6 @@ class SplitDialog(QDialog):
         cat_btns.addStretch()
         cl.addLayout(cat_btns)
         root.addWidget(self.cat_group)
-
-
         # NaN policy
         self.nan_group = QGroupBox("NaN handling")
         gl = QVBoxLayout(self.nan_group)
@@ -105,13 +120,11 @@ class SplitDialog(QDialog):
             "color:#555; font-style:italic; background:#f5f7fa;"
             "padding:4px; border-radius:4px;")
         right.addWidget(self.nan_hint)
-
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
                               | QDialogButtonBox.StandardButton.Cancel)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         root.addWidget(bb)
-
         if self._feature:
             self._on_feature_name(self._feature)
 
@@ -143,7 +156,11 @@ class SplitDialog(QDialog):
         is_num = self.types[feat] != ColumnType.CATEGORICAL
         self.num_group.setVisible(is_num)
         self.cat_group.setVisible(not is_num)
+        # авто-подбор cut-off доступен только для числовой переменной
+        self.btn_auto.setEnabled(is_num)
         if is_num:
+            self.auto_lbl.clear()
+            self.auto_lbl.setStyleSheet("color:#2a6a2a; font-style:italic;")
             xv = pd.to_numeric(x, errors="coerce")
             if xv.notna().any():
                 lo, hi = float(xv.min()), float(xv.max())
@@ -202,4 +219,36 @@ class SplitDialog(QDialog):
             if not self.cat_list.item(i).isHidden():
                 self.cat_list.item(i).setCheckState(
                     Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
+
+    def _auto_cutoff(self):
+        """Подставить лучший cut-off по выбранной переменной."""
+        if not self._feature:
+            return
+        if not self.target:
+            self.auto_lbl.setStyleSheet("color:#a03030; font-style:italic;")
+            self.auto_lbl.setText("target column is not set — cannot compute gain.")
+            return
+        # авто-подбор имеет смысл только для числового сплита по cut-off,
+        # а не для "NaN vs filled values"
+        self.rb_cut.setChecked(True)
+
+        cut, gain = best_cutoff_for_feature(
+            self.df, self._feature, self.target,
+            self.metric, self.min_leaf)
+
+        if cut is None:
+            self.auto_lbl.setStyleSheet("color:#a03030; font-style:italic;")
+            self.auto_lbl.setText(
+                "No valid cut-off: feature is constant or min leaf "
+                f"{self.min_leaf} cannot be satisfied.")
+            return
+
+        self.auto_lbl.setStyleSheet("color:#2a6a2a; font-style:italic;")
+        # важно: для целых колонок спинбокс стоит в decimals=0 и округлил бы
+        # середину интервала (например 2.5 -> 2/3) — ломая сплит.
+        # Временно разрешаем 6 знаков, чтобы подставить точное значение.
+        self.cutoff.setDecimals(6)
+        self.cutoff.setValue(cut)
+        self.auto_lbl.setText(
+            f"auto cut-off: {fmt_num(cut)}  (gain = {gain:.4f})")
 
